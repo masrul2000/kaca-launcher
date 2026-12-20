@@ -1,6 +1,8 @@
 package id.masrul.kaca
 
 import android.app.role.RoleManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color as AColor
 import android.os.Build
@@ -15,13 +17,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +29,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import id.masrul.kaca.ui.AppDrawer
 import id.masrul.kaca.ui.AppMenu
+import id.masrul.kaca.ui.FolderDialog
+import id.masrul.kaca.ui.ImportDialog
+import id.masrul.kaca.ui.WidgetMenuDialog
+import id.masrul.kaca.ui.WidgetPickerDialog
 import id.masrul.kaca.ui.EditAppDialog
 import id.masrul.kaca.ui.FullWallpaper
 import id.masrul.kaca.ui.HomeMenu
@@ -56,6 +55,8 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val state = launcherState
+        state.widgetRequest = { id, prov -> widgetQueue.add(id to prov); nextWidget() }
+        state.widgetHost.onLong = { id -> ui.widgetMenu = WIDGET_PREFIX + id }
         handleApplyIconPack(intent)
         setContent {
             val p = state.prefs
@@ -92,8 +93,78 @@ class MainActivity : ComponentActivity() {
         ui.goHome()
     }
 
+    // ---------------- bind & konfigurasi widget (antrian, satu per satu)
+    private val widgetQueue = ArrayDeque<Pair<Int, ComponentName>>()
+    private var widgetCur: Pair<Int, ComponentName>? = null
+
+    private fun nextWidget() {
+        if (widgetCur != null) return
+        val job = widgetQueue.removeFirstOrNull() ?: return
+        widgetCur = job
+        val st = launcherState
+        val (id, prov) = job
+        if (runCatching { st.awm.bindAppWidgetIdIfAllowed(id, prov) }.getOrDefault(false)) {
+            afterBind()
+        } else {
+            val i = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, prov)
+            @Suppress("DEPRECATION")
+            try { startActivityForResult(i, REQ_BIND) } catch (e: Exception) { failWidget() }
+        }
+    }
+
+    private fun afterBind() {
+        val st = launcherState
+        val id = widgetCur?.first ?: return
+        val info = runCatching { st.awm.getAppWidgetInfo(id) }.getOrNull()
+        val optional = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info != null &&
+            (info.widgetFeatures and android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0
+        if (info?.configure != null && !optional) {
+            @Suppress("DEPRECATION")
+            try { st.widgetHost.startAppWidgetConfigureActivityForResult(this, id, 0, REQ_CONFIG, null) }
+            catch (e: Exception) { finishWidget() }
+        } else finishWidget()
+    }
+
+    private fun finishWidget() {
+        val st = launcherState
+        widgetCur?.first?.let { st.pendingWidgets.remove(it) }
+        st.widgetBound()
+        widgetCur = null
+        nextWidget()
+    }
+
+    private fun failWidget() {
+        val st = launcherState
+        widgetCur?.first?.let { st.removeWidget(WIDGET_PREFIX + it) }
+        widgetCur = null
+        nextWidget()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_BIND -> if (resultCode == RESULT_OK) afterBind() else failWidget()
+            REQ_CONFIG -> if (resultCode == RESULT_OK) finishWidget() else failWidget()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runCatching { launcherState.widgetHost.startListening() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching { launcherState.widgetHost.stopListening() }
+    }
+
     companion object {
         const val ACTION_APPLY_ICON_PACK = "id.masrul.kaca.APPLY_ICON_PACK"
+        private const val REQ_BIND = 9001
+        private const val REQ_CONFIG = 9002
     }
 
     override fun onResume() {
@@ -115,6 +186,9 @@ private fun LauncherRoot(ui: UiState) {
                 else Toast.makeText(ctx, "Gagal memuat foto", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) ui.importUri = uri
     }
     val roleRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
 
@@ -163,24 +237,16 @@ private fun LauncherRoot(ui: UiState) {
                 FullWallpaper()
                 HomeScreen(ui, onGesture)
 
-                AnimatedVisibility(
-                    visible = ui.drawerOpen,
-                    enter = slideInVertically { it / 3 } + fadeIn(),
-                    exit = slideOutVertically { it / 3 } + fadeOut(),
-                ) { AppDrawer(ui) }
-
-                AnimatedVisibility(
-                    visible = ui.settingsOpen,
-                    enter = slideInHorizontally { it } + fadeIn(),
-                    exit = slideOutHorizontally { it } + fadeOut(),
-                ) { SettingsScreen(ui, onPickWallpaper, onMakeDefault) }
-
-                AnimatedVisibility(visible = ui.homeMenuOpen, enter = fadeIn(), exit = fadeOut()) {
-                    HomeMenu(ui, onPickWallpaper, onMakeDefault)
-                }
+                if (ui.drawerOpen) AppDrawer(ui)
+                if (ui.settingsOpen) SettingsScreen(ui, onPickWallpaper, onMakeDefault)
+                if (ui.homeMenuOpen) HomeMenu(ui, onPickWallpaper, onMakeDefault)
                 ui.menu?.let { AppMenu(ui, it) }
                 ui.editApp?.let { EditAppDialog(ui, it) }
                 ui.pickIconFor?.let { IconPickerDialog(ui, it) }
+                ui.openFolder?.let { FolderDialog(ui, it) }
+                ui.widgetMenu?.let { WidgetMenuDialog(ui, it) }
+                if (ui.widgetPickerOpen) WidgetPickerDialog(ui)
+                if (ui.importOpen) ImportDialog(ui) { pickBackup.launch(arrayOf("*/*")) }
             }
         }
     }

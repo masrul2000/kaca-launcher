@@ -131,7 +131,7 @@ fun GlassSurface(
             }
             .clip(shp)
     ) {
-        if (st.drawsWallpaper() && prefs.blurRadius > 0.5f) {
+        if (st.drawsWallpaper() && prefs.blurRadius > 0.5f && !prefs.fastMode) {
             WallpaperContent(
                 Modifier
                     .matchParentSize()

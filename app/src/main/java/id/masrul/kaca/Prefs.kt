@@ -84,12 +84,31 @@ class Prefs(context: Context) {
     val customIcons = mutableStateMapOf<String, String>()
     var initialized by boolPref("initialized", false)
 
+    /** Mode cepat: tanpa animasi transisi & tanpa blur kaca (lebih ringan). */
+    var fastMode by boolPref("fastMode", true)
+
+    /** Folder di home: id -> nama, id -> daftar key app. Item home berbentuk "folder:<id>". */
+    val folderNames = mutableStateMapOf<String, String>()
+    val folderApps = mutableStateMapOf<String, List<String>>()
+    /** Widget di home: "widget:<appWidgetId>" -> "LxT" (span kolom x baris). */
+    val widgetSpans = mutableStateMapOf<String, String>()
+
     init {
         home.addAll(readList("home"))
         dock.addAll(readList("dock"))
         hidden.addAll(readList("hidden"))
         customLabels.putAll(readMap("customLabels"))
         customIcons.putAll(readMap("customIcons"))
+        widgetSpans.putAll(readMap("widgetSpans"))
+        try {
+            val o = JSONObject(sp.getString("folders", "{}") ?: "{}")
+            for (id in o.keys()) {
+                val f = o.getJSONObject(id)
+                folderNames[id] = f.optString("n", "Folder")
+                val a = f.optJSONArray("a") ?: JSONArray()
+                folderApps[id] = List(a.length()) { a.getString(it) }
+            }
+        } catch (e: Exception) { }
     }
 
     fun saveLists() {
@@ -99,6 +118,12 @@ class Prefs(context: Context) {
             .putString("hidden", JSONArray(hidden.toList()).toString())
             .putString("customLabels", JSONObject(customLabels.toMap()).toString())
             .putString("customIcons", JSONObject(customIcons.toMap()).toString())
+            .putString("widgetSpans", JSONObject(widgetSpans.toMap()).toString())
+            .putString("folders", JSONObject().also { o ->
+                for ((id, name) in folderNames) {
+                    o.put(id, JSONObject().put("n", name).put("a", JSONArray(folderApps[id] ?: emptyList<String>())))
+                }
+            }.toString())
             .apply()
     }
 

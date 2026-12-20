@@ -1,6 +1,7 @@
 package id.masrul.kaca
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -56,6 +57,15 @@ class LauncherState(val context: Context) {
     var iconPackLoading by mutableStateOf(false)
         private set
 
+    val widgetHost = KacaWidgetHost(context)
+    val awm: AppWidgetManager = AppWidgetManager.getInstance(context)
+    /** Naik setiap kali ada widget yang selesai di-bind, supaya UI refresh. */
+    var widgetTick by mutableStateOf(0)
+    /** Widget yang sedang menunggu bind/konfigurasi (id appWidget). */
+    val pendingWidgets = HashSet<Int>()
+    /** Diisi MainActivity: minta bind+konfigurasi widget (id, provider). */
+    var widgetRequest: ((Int, ComponentName) -> Unit)? = null
+
     private val pm: PackageManager = context.packageManager
     private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
 
@@ -101,9 +111,14 @@ class LauncherState(val context: Context) {
             if (!prefs.initialized && list.isNotEmpty()) setupDefaults(list)
             // Buang aplikasi yang sudah di-uninstall dari home/dock
             val keys = list.map { it.key }.toSet()
-            if (prefs.home.removeAll { it !in keys } or prefs.dock.removeAll { it !in keys }) {
-                prefs.saveLists()
+            var changed = prefs.home.removeAll { !isSpecialKey(it) && it !in keys }
+            changed = prefs.dock.removeAll { it !in keys } or changed
+            for (id in prefs.folderApps.keys.toList()) {
+                val cur = prefs.folderApps[id] ?: continue
+                val next = cur.filter { it in keys }
+                if (next.size != cur.size) { prefs.folderApps[id] = next; changed = true }
             }
+            if (changed) prefs.saveLists()
         }
     }
 
@@ -211,5 +226,181 @@ class LauncherState(val context: Context) {
         if (value == null) prefs.customIcons.remove(key) else prefs.customIcons[key] = value
         prefs.saveLists()
         iconCache.clear()
+    }
+
+    // ---------------- folder
+    fun spanOf(key: String): Pair<Int, Int> {
+        val v = prefs.widgetSpans[key] ?: return 1 to 1
+        val p = v.split("x")
+        return (p.getOrNull(0)?.toIntOrNull() ?: 1) to (p.getOrNull(1)?.toIntOrNull() ?: 1)
+    }
+
+    fun homeLayout(): List<Placed> = layoutHome(prefs.home.toList(), prefs.homeColumns, prefs.homeRows, this::spanOf)
+
+    private fun newFolderId() = java.lang.Long.toString(System.nanoTime(), 36)
+
+    /** Buat folder dari app [key] yang ada di home (menggantikan posisinya). */
+    fun createFolderFrom(key: String, name: String = "Folder") {
+        val idx = prefs.home.indexOf(key)
+        val id = newFolderId()
+        prefs.folderNames[id] = name
+        prefs.folderApps[id] = listOf(key)
+        if (idx >= 0) prefs.home[idx] = FOLDER_PREFIX + id else prefs.home.add(FOLDER_PREFIX + id)
+        prefs.saveLists()
+    }
+
+    fun addToFolder(id: String, key: String) {
+        val cur = prefs.folderApps[id] ?: return
+        if (key in cur) return
+        prefs.folderApps[id] = cur + key
+        prefs.home.remove(key)
+        prefs.saveLists()
+    }
+
+    fun removeFromFolder(id: String, key: String) {
+        val cur = prefs.folderApps[id] ?: return
+        prefs.folderApps[id] = cur - key
+        if (key !in prefs.home) prefs.home.add(key)
+        prefs.saveLists()
+    }
+
+    fun renameFolder(id: String, name: String) {
+        prefs.folderNames[id] = name.trim().ifBlank { "Folder" }
+        prefs.saveLists()
+    }
+
+    /** Bubarkan folder: isinya kembali ke home di posisi folder. */
+    fun dissolveFolder(id: String) {
+        val idx = prefs.home.indexOf(FOLDER_PREFIX + id)
+        val apps = (prefs.folderApps[id] ?: emptyList()).filter { it !in prefs.home }
+        if (idx >= 0) { prefs.home.removeAt(idx); prefs.home.addAll(idx, apps) } else prefs.home.addAll(apps)
+        prefs.folderApps.remove(id); prefs.folderNames.remove(id)
+        prefs.saveLists()
+    }
+
+    // ---------------- widget
+    /** Alokasikan id widget, taruh di home pada [at] (atau akhir), lalu minta bind. */
+    fun addWidget(provider: ComponentName, sx: Int, sy: Int, at: Int = -1): Boolean {
+        val req = widgetRequest ?: return false
+        val id = widgetHost.allocateAppWidgetId()
+        val key = WIDGET_PREFIX + id
+        prefs.widgetSpans[key] = "${sx.coerceAtLeast(1)}x${sy.coerceAtLeast(1)}"
+        if (at in 0..prefs.home.size) prefs.home.add(at, key) else prefs.home.add(key)
+        pendingWidgets.add(id)
+        prefs.saveLists()
+        req(id, provider)
+        return true
+    }
+
+    fun widgetBound() { widgetTick++ }
+
+    fun removeWidget(key: String) {
+        val id = widgetId(key)
+        if (id >= 0) { runCatching { widgetHost.deleteAppWidgetId(id) }; pendingWidgets.remove(id) }
+        prefs.home.remove(key); prefs.widgetSpans.remove(key)
+        prefs.saveLists()
+        widgetTick++
+    }
+
+    fun setWidgetSpan(key: String, sx: Int, sy: Int) {
+        prefs.widgetSpans[key] = "${sx.coerceAtLeast(1)}x${sy.coerceAtLeast(1)}"
+        prefs.saveLists()
+    }
+
+    /** Ukuran default (kolom, baris) untuk widget baru. */
+    fun defaultSpan(info: android.appwidget.AppWidgetProviderInfo): Pair<Int, Int> {
+        val d = context.resources.displayMetrics.density
+        val cw = context.resources.displayMetrics.widthPixels / d / prefs.homeColumns
+        val ch = context.resources.displayMetrics.heightPixels / d * 0.55f / prefs.homeRows
+        val w = Math.ceil((info.minWidth / cw).toDouble()).toInt()
+        val h = Math.ceil((info.minHeight / ch).toDouble()).toInt()
+        return w.coerceIn(1, prefs.homeColumns) to h.coerceIn(1, prefs.homeRows)
+    }
+
+    // ---------------- import dari launcher lain
+    /**
+     * Terapkan hasil parse launcher lama: ganti susunan home/dock, buat folder, bind widget.
+     * Dipanggil di main thread.
+     */
+    fun applyImport(data: LauncherImport.Parsed): LauncherImport.Result {
+        val keys = apps.map { it.key }.toSet()
+        fun resolve(c: ComponentName?): AppInfo? {
+            if (c == null) return null
+            val k = "${c.packageName}/${c.className}"
+            if (k in keys) return appByKey(k)
+            return apps.firstOrNull { it.packageName == c.packageName }
+        }
+        var nApps = 0; var nFolders = 0; var nWidgets = 0; var nWidgetsSkipped = 0; var nSkipped = 0
+        val seen = HashSet<String>()
+        val canBind = widgetRequest != null
+
+        // bersihkan widget lama
+        prefs.home.filter(::isWidgetKey).forEach { removeWidget(it) }
+        prefs.folderApps.clear(); prefs.folderNames.clear()
+        prefs.home.clear(); prefs.dock.clear()
+
+        // dock
+        data.hotseat.forEach { it ->
+            val a = resolve(it.component)
+            if (a != null && seen.add(a.key)) { prefs.dock.add(a.key); nApps++ } else nSkipped++
+        }
+        if (prefs.dock.isNotEmpty()) { prefs.dockCount = prefs.dock.size.coerceIn(2, 6); prefs.showDock = true }
+
+        val widgetJobs = ArrayList<Triple<ComponentName, Int, Int>>() // provider, sx, sy (+ posisi lewat index)
+        val widgetAt = ArrayList<Int>()
+        for (it in data.desktop) {
+            when (it.type) {
+                0, 1, 6 -> {
+                    val a = resolve(it.component)
+                    if (a != null && seen.add(a.key)) {
+                        prefs.home.add(a.key); nApps++
+                        val t = it.title
+                        if (!t.isNullOrBlank() && t != a.originalLabel) prefs.customLabels[a.key] = t
+                    } else nSkipped++
+                }
+                2 -> {
+                    val kids = data.folderChildren[it.id].orEmpty().mapNotNull { c ->
+                        resolve(c.component)?.takeIf { a -> seen.add(a.key) }
+                    }
+                    if (kids.isNotEmpty()) {
+                        val id = newFolderId() + nFolders
+                        prefs.folderNames[id] = it.title?.takeIf { t -> t.isNotBlank() } ?: "Folder"
+                        prefs.folderApps[id] = kids.map { a -> a.key }
+                        prefs.home.add(FOLDER_PREFIX + id)
+                        nFolders++; nApps += kids.size
+                    }
+                }
+                4 -> {
+                    val prov = it.widgetProvider
+                    val ok = canBind && prov != null && awm.installedProviders.any { p -> p.provider == prov }
+                    if (ok) {
+                        widgetJobs.add(Triple(prov!!, it.spanX.coerceIn(1, prefs.homeColumns), it.spanY.coerceIn(1, prefs.homeRows)))
+                        widgetAt.add(prefs.home.size) // sisipkan di posisi ini (placeholder dibuat di bawah)
+                        prefs.home.add("") // penanda posisi, diganti widget:<id>
+                        nWidgets++
+                    } else nWidgetsSkipped++
+                }
+                else -> nSkipped++
+            }
+        }
+        // ganti penanda posisi dengan widget sungguhan
+        widgetJobs.forEachIndexed { i, (prov, sx, sy) ->
+            val at = widgetAt[i]
+            val id = widgetHost.allocateAppWidgetId()
+            val key = WIDGET_PREFIX + id
+            prefs.widgetSpans[key] = "${sx}x$sy"
+            prefs.home[at] = key
+            pendingWidgets.add(id)
+            widgetRequest?.invoke(id, prov)
+        }
+
+        var pack: String? = null
+        if (data.iconPack != null && IconPack.installed(context).any { it.packageName == data.iconPack }) {
+            setIconPack(data.iconPack); pack = data.iconPack
+        }
+        prefs.initialized = true
+        prefs.saveLists()
+        iconCache.clear()
+        return LauncherImport.Result(nApps, nFolders, nWidgets, nWidgetsSkipped, nSkipped, pack)
     }
 }

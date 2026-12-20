@@ -10,6 +10,10 @@ Launcher Android bergaya *liquid glass* (terinspirasi Glass OS) dengan kustomisa
 - **Gestur**: swipe atas, swipe bawah, swipe bawah 2 jari, ketuk dua kali → laci, cari, notifikasi, quick settings, kunci layar, recents, pengaturan.
 - Tahan ikon lalu geser untuk menyusun ulang; tahan tanpa geser untuk menu (edit, dock, sembunyikan, info, uninstall).
 - Tahan area kosong Home untuk menu cepat.
+- **Folder**: tahan ikon → *Buat folder*, lalu seret ikon lain ke folder. Ketuk folder untuk buka/ganti nama/bubarkan.
+- **Widget**: tahan area kosong Home → *Tambah widget*. Tahan widget untuk ubah ukuran, geser, atau hapus.
+- **Import dari launcher lama**: Pengaturan → *Import*, atau tahan area kosong Home → *Import dari launcher lama*. Membawa susunan Home & dock, folder, widget, nama kustom, dan icon pack. Sumber: langsung dari launcher lama bila Android mengizinkan, atau dari file backup (`.novabackup`, `.lawnchairbackup`, ZIP berisi `launcher.db`, atau file `.db`).
+- **Mode cepat** (default): tanpa animasi transisi dan tanpa blur kaca supaya terasa instan.
 
 ## Install
 Setiap push ke `main` otomatis di-build oleh GitHub Actions. Ambil APK dari tab **Releases** (bisa langsung dari HP), install, lalu tekan Home → pilih **Kaca Launcher** → *Selalu*.

@@ -109,6 +109,25 @@ fun SettingsScreen(ui: UiState, onPickWallpaper: () -> Unit, onMakeDefault: () -
                     }
                 }
                 item {
+                    Card("Performa") {
+                        SwitchRow("Mode cepat (tanpa blur kaca)", p.fastMode) { p.fastMode = it }
+                        Text(
+                            "Semua transisi sudah dimatikan agar launcher terasa instan. Blur kaca juga dimatikan di mode ini.",
+                            color = fg.copy(alpha = 0.7f), fontSize = 12.sp,
+                        )
+                    }
+                }
+                item {
+                    Card("Import dari launcher lama") {
+                        Text(
+                            "Bawa susunan ikon, folder, widget, dan icon pack dari launcher sebelumnya.",
+                            color = fg.copy(alpha = 0.75f), fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { ui.settingsOpen = false; ui.importOpen = true }) { Text("Import…") }
+                    }
+                }
+                item {
                     Card("Home") {
                         IntSlider("Kolom", p.homeColumns, 3..7) { p.homeColumns = it }
                         IntSlider("Baris", p.homeRows, 3..8) { p.homeRows = it }
