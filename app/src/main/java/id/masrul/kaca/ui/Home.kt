@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -60,6 +59,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.masrul.kaca.Placed
+import id.masrul.kaca.folderId
+import id.masrul.kaca.isFolderKey
+import id.masrul.kaca.isWidgetKey
+import id.masrul.kaca.pageCountOf
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
@@ -67,7 +71,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private val ID = Locale("id", "ID")
@@ -76,11 +79,11 @@ private val ID = Locale("id", "ID")
 fun HomeScreen(ui: UiState, onGesture: (id.masrul.kaca.GestureAction) -> Unit) {
     val st = LocalLauncher.current
     val p = st.prefs
-    val perPage = (p.homeColumns * p.homeRows).coerceAtLeast(1)
-    val pageCount = maxOf(1, ceil(p.home.size / perPage.toFloat()).toInt())
+    val placed = st.homeLayout()
+    val pageCount = pageCountOf(placed)
     val pager = rememberPagerState { pageCount }
 
-    LaunchedEffect(ui.homeResetTick) { if (pager.currentPage != 0) pager.animateScrollToPage(0) }
+    LaunchedEffect(ui.homeResetTick) { if (pager.currentPage != 0) pager.scrollToPage(0) }
 
     Box(
         Modifier
@@ -104,7 +107,7 @@ fun HomeScreen(ui: UiState, onGesture: (id.masrul.kaca.GestureAction) -> Unit) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 key = { it },
             ) { page ->
-                HomeGrid(ui, page, perPage)
+                HomeGrid(ui, placed.filter { it.page == page })
             }
             if (p.showPageDots && pageCount > 1) {
                 Row(
@@ -229,15 +232,13 @@ private fun rememberBattery(): Pair<Int, Boolean> {
 }
 
 @Composable
-private fun HomeGrid(ui: UiState, page: Int, perPage: Int) {
+private fun HomeGrid(ui: UiState, pagePlaced: List<Placed>) {
     val st = LocalLauncher.current
     val p = st.prefs
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val cols = p.homeColumns
     val rows = p.homeRows
-    val start = page * perPage
-    val items = p.home.drop(start).take(perPage)
 
     var dragKey by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -250,15 +251,28 @@ private fun HomeGrid(ui: UiState, page: Int, perPage: Int) {
         val cellH = with(density) { cellHpx.toDp() }
         val tapSlop = with(density) { 12.dp.toPx() }
 
-        items.forEachIndexed { i, key ->
-            val app = st.appByKey(key) ?: return@forEachIndexed
-            val col = i % cols
-            val row = i / cols
-            val baseX = col * cellWpx
-            val baseY = row * cellHpx
+        pagePlaced.forEach { pl ->
+            val key = pl.key
+            val baseX = pl.col * cellWpx
+            val baseY = pl.row * cellHpx
+
+            if (isWidgetKey(key)) {
+                androidx.compose.runtime.key(key) {
+                    WidgetTile(
+                        key, ui, (cellW * pl.sx).value.toInt(), (cellH * pl.sy).value.toInt(),
+                        Modifier
+                            .offset { IntOffset(baseX.roundToInt(), baseY.roundToInt()) }
+                            .size(cellW * pl.sx, cellH * pl.sy),
+                    )
+                }
+                return@forEach
+            }
+
+            val folder = isFolderKey(key)
+            val app = if (folder) null else st.appByKey(key)
+            if (!folder && app == null) return@forEach
             val dragging = dragKey == key
             androidx.compose.runtime.key(key) {
-            val scale by animateFloatAsState(if (dragging) 1.12f else 1f, label = "drag")
             Box(
                 Modifier
                     .offset {
@@ -267,11 +281,11 @@ private fun HomeGrid(ui: UiState, page: Int, perPage: Int) {
                     }
                     .size(cellW, cellH)
                     .zIndex(if (dragging) 10f else 0f)
-                    .scale(scale)
+                    .scale(if (dragging) 1.12f else 1f)
                     .appGesturesUpdated(
                         key = key,
                         ui = ui,
-                        onTap = { st.launch(app, ctx) },
+                        onTap = { if (folder) ui.openFolder = folderId(key) else st.launch(app!!, ctx) },
                         onLongPress = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             dragKey = key; dragOffset = Offset.Zero
@@ -280,22 +294,33 @@ private fun HomeGrid(ui: UiState, page: Int, perPage: Int) {
                         onRelease = { total ->
                             dragKey = null
                             if (total.getDistance() < tapSlop) {
-                                ui.menu = MenuTarget(app, MenuSource.HOME)
+                                if (folder) ui.openFolder = folderId(key) else ui.menu = MenuTarget(app!!, MenuSource.HOME)
                             } else {
                                 val cx = baseX + total.x + cellWpx / 2
                                 val cy = baseY + total.y + cellHpx / 2
                                 val tc = (cx / cellWpx).toInt().coerceIn(0, cols - 1)
                                 val tr = (cy / cellHpx).toInt().coerceIn(0, rows - 1)
-                                val from = start + i
-                                val to = (start + tr * cols + tc).coerceAtMost(p.home.lastIndex)
-                                st.moveInList(p.home, from, to)
+                                val target = pagePlaced.firstOrNull {
+                                    it.key != key && tc in it.col until it.col + it.sx && tr in it.row until it.row + it.sy
+                                }
+                                when {
+                                    target != null && isFolderKey(target.key) && !folder ->
+                                        st.addToFolder(folderId(target.key), key)
+                                    target != null -> st.moveInList(p.home, pl.index, target.index)
+                                    else -> {
+                                        val last = pagePlaced.lastOrNull { it.key != key }
+                                        if (last != null) {
+                                            st.moveInList(p.home, pl.index, if (pl.index < last.index) last.index else last.index + 1)
+                                        }
+                                    }
+                                }
                             }
                             dragOffset = Offset.Zero
                         },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                AppTile(app)
+                if (folder) FolderTile(folderId(key)) else AppTile(app!!)
             }
             }
         }

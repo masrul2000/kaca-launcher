@@ -37,6 +37,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
@@ -97,7 +99,7 @@ fun Overlay(onDismiss: () -> Unit, bottom: Boolean = false, content: @Composable
 }
 
 @Composable
-private fun ActionRow(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
+internal fun ActionRow(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
     val fg = if (danger) Color(0xFFFF6B6B) else fgColor()
     Row(
         Modifier
@@ -138,20 +140,19 @@ fun AppMenu(ui: UiState, target: MenuTarget) {
                 val inDock = app.key in p.dock
                 if (target.source == MenuSource.HOME) {
                     val idx = p.home.indexOf(app.key)
-                    val per = p.homeColumns * p.homeRows
-                    val page = if (per > 0) idx / per else 0
-                    if (page > 0) ActionRow(Icons.AutoMirrored.Rounded.ArrowBack, "Pindah ke halaman sebelumnya") {
-                        st.moveInList(p.home, idx, (page - 1) * per + per - 1); done()
+                    val lay = st.homeLayout()
+                    val page = lay.firstOrNull { it.key == app.key }?.page ?: 0
+                    val prevLast = lay.lastOrNull { it.page == page - 1 }
+                    val nextFirst = lay.firstOrNull { it.page == page + 1 }
+                    if (prevLast != null) ActionRow(Icons.AutoMirrored.Rounded.ArrowBack, "Pindah ke halaman sebelumnya") {
+                        st.moveInList(p.home, idx, prevLast.index); done()
                     }
                     ActionRow(Icons.AutoMirrored.Rounded.ArrowForward, "Pindah ke halaman berikutnya") {
-                        // taruh di awal halaman berikut (bisa membuat halaman baru)
-                        val target2 = ((page + 1) * per).coerceAtMost(p.home.size)
-                        if (target2 >= p.home.size) {
-                            // isi halaman ini sampai penuh tidak perlu; pindah ke akhir
-                            st.moveInList(p.home, idx, p.home.lastIndex)
-                        } else st.moveInList(p.home, idx, target2)
+                        if (nextFirst != null) st.moveInList(p.home, idx, nextFirst.index - 1)
+                        else st.moveInList(p.home, idx, p.home.lastIndex)
                         done()
                     }
+                    ActionRow(Icons.Rounded.Folder, "Buat folder") { st.createFolderFrom(app.key); done() }
                 }
                 if (!inHome) ActionRow(Icons.Rounded.Home, "Tambah ke Home") { st.addToHome(app.key); done() }
                 else if (target.source == MenuSource.HOME) ActionRow(Icons.Rounded.RemoveCircleOutline, "Hapus dari Home") { st.removeFromHome(app.key); done() }
@@ -318,6 +319,8 @@ fun HomeMenu(ui: UiState, onPickWallpaper: () -> Unit, onMakeDefault: () -> Unit
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
                 ActionRow(Icons.Rounded.Add, "Tambah aplikasi ke Home") { ui.homeMenuOpen = false; ui.openDrawer() }
+                ActionRow(Icons.Rounded.Apps, "Tambah widget") { ui.homeMenuOpen = false; ui.widgetPickerOpen = true }
+                ActionRow(Icons.Rounded.Download, "Import dari launcher lama") { ui.homeMenuOpen = false; ui.importOpen = true }
                 ActionRow(Icons.Rounded.Image, "Ganti wallpaper (foto)") { ui.homeMenuOpen = false; onPickWallpaper() }
                 ActionRow(Icons.Rounded.Settings, "Pengaturan launcher") { ui.homeMenuOpen = false; ui.settingsOpen = true }
                 ActionRow(Icons.Rounded.Apps, "Jadikan launcher default") { ui.homeMenuOpen = false; onMakeDefault() }

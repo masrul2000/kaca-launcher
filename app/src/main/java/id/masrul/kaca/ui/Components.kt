@@ -50,16 +50,26 @@ class UiState {
     var menu by mutableStateOf<MenuTarget?>(null)
     var editApp by mutableStateOf<AppInfo?>(null)
     var pickIconFor by mutableStateOf<AppInfo?>(null)
+    var openFolder by mutableStateOf<String?>(null)
+    var widgetMenu by mutableStateOf<String?>(null)
+    var widgetPickerOpen by mutableStateOf(false)
+    var importOpen by mutableStateOf(false)
+    var importUri by mutableStateOf<android.net.Uri?>(null)
     var homeResetTick by mutableStateOf(0)
     /** true saat jari sedang menekan ikon, supaya long-press latar tidak ikut terpicu */
     var iconPressed = false
 
-    val anyOverlay get() = drawerOpen || settingsOpen || homeMenuOpen || menu != null || editApp != null || pickIconFor != null
+    val anyOverlay get() = drawerOpen || settingsOpen || homeMenuOpen || menu != null || editApp != null || pickIconFor != null ||
+        openFolder != null || widgetMenu != null || widgetPickerOpen || importOpen
 
     fun openDrawer(search: Boolean = false) { drawerSearchFocus = search; drawerOpen = true }
 
     fun back() {
         when {
+            importOpen -> importOpen = false
+            widgetPickerOpen -> widgetPickerOpen = false
+            widgetMenu != null -> widgetMenu = null
+            openFolder != null -> openFolder = null
             pickIconFor != null -> pickIconFor = null
             editApp != null -> editApp = null
             menu != null -> menu = null
@@ -70,6 +80,7 @@ class UiState {
     }
 
     fun goHome() {
+        importOpen = false; widgetPickerOpen = false; widgetMenu = null; openFolder = null
         pickIconFor = null; editApp = null; menu = null; homeMenuOpen = false
         settingsOpen = false; drawerOpen = false
         homeResetTick++
