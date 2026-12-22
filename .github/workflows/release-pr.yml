@@ -1,0 +1,42 @@
+name: Release pre-release (dari tag)
+
+# Jalankan dengan push tag, mis.:  git tag pr1-build-1 && git push origin pr1-build-1
+on:
+  push:
+    tags: [ 'pr*-build-*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk KacaLauncher-${{ github.ref_name }}.apk
+          cp iconpack/build/outputs/apk/debug/iconpack-debug.apk KacaIcons-${{ github.ref_name }}.apk
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Kaca Launcher ${{ github.ref_name }} (pre-release)
+          prerelease: true
+          make_latest: false
+          body: |
+            Pre-release untuk dicoba: launcher + folder & widget + import dari launcher lama + mode cepat (PR #1).
+            Belum digabung ke `main`. Install menimpa versi lama (keystore sama).
+          files: |
+            KacaLauncher-*.apk
+            KacaIcons-*.apk
